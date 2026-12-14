@@ -1,0 +1,137 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.035999
+GAMMA_ROBIN = 1.5000
+BETA_POZO = 0.1700
+PHI_AUREO = (1.0 + np.sqrt(5.0)) / 2.0
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+VENTANA_AUREA = 1.0 / (PHI_AUREO ** 2)
+
+tiempo_ms = np.linspace(0.0, 100.0, 120)
+excitabilidad = 0.25 + 0.72 / (1.0 + np.exp(-OMEGA_GARGANTA * 0.14 * (tiempo_ms - 58.0)))
+
+n_nodos_bio = 36
+pos_b = np.linspace(0.0, 1.0, n_nodos_bio)
+dist_b = np.abs(pos_b[:, None] - pos_b[None, :])
+gap_excitable = []
+
+for exc in excitabilidad:
+    e_val = float(exc)
+    if e_val < OMEGA_GARGANTA:
+        torsion_b = (e_val ** 2) * 1.3e7
+        acople_b = 1.0 - 0.14 * (e_val / OMEGA_GARGANTA)
+    else:
+        exceso = e_val - OMEGA_GARGANTA
+        torsion_b = ((e_val / OMEGA_GARGANTA) ** 7.2) * 9.0e10
+        acople_b = max(0.03, 0.86 * np.exp(-15.5 * exceso))
+    b_nod = np.clip(ALPHA_VACIO * ((1.0 + torsion_b * ((pos_b - 0.5) ** 2)) ** (-MU_UNIF)), BETA_POZO, ALPHA_VACIO)
+    filas, cols, vals = [], [], []
+    for r in range(n_nodos_bio):
+        for c in range(n_nodos_bio):
+            d_ij = float(dist_b.item((r, c)))
+            if r != c and d_ij <= 0.22:
+                a_ij = 0.5 * (float(b_nod.item(r)) + float(b_nod.item(c))) * ((1.0 + GAMMA_ROBIN * (d_ij ** 2)) ** (-MU_FRICCION))
+                l_ij = 1.0 / ((d_ij + 1e-4) ** a_ij)
+                if (r < 18 and c >= 18) or (r >= 18 and c < 18):
+                    l_ij *= acople_b
+                filas.append(r); cols.append(c); vals.append(l_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n_nodos_bio, n_nodos_bio)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n_nodos_bio) - (D_is @ A @ D_is)
+    gap_excitable.append(float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1)))
+
+gap_exc_norm = np.minimum(np.array(gap_excitable) / float(gap_excitable[0]) * 100.0, 100.0)
+t_alerta_crisis = float(tiempo_ms.item(int(np.flatnonzero(gap_exc_norm < 50.0).item(0))))
+idx_rotor = np.flatnonzero(gap_exc_norm < 22.0)
+t_inicio_rotor = float(tiempo_ms.item(int(idx_rotor.item(0)))) if len(idx_rotor) > 0 else float(tiempo_ms.item(int(np.argmin(gap_exc_norm))))
+margen_desfibrilacion = t_inicio_rotor - t_alerta_crisis
+
+hacinamiento_cel = np.linspace(0.10, 1.20, 150)
+beta_citoplasma = np.clip(ALPHA_VACIO * ((1.0 + 38.0 * (hacinamiento_cel ** 3)) ** (-MU_UNIF * 12.0)), BETA_POZO, ALPHA_VACIO)
+agregacion_amiloide = 100.0 / (1.0 + np.exp(-OMEGA_GARGANTA * 12.0 * (hacinamiento_cel - OMEGA_GARGANTA)))
+umbral_llps_fibrilar = float(hacinamiento_cel.item(int(np.flatnonzero(agregacion_amiloide > 50.0).item(0))))
+
+g_robin_var = np.linspace(0.05, 4.50, 180)
+homeostasis_tisular = 100.0 * np.exp(-((np.log(g_robin_var / GAMMA_ROBIN)) ** 2) / (2.0 * (0.48 ** 2)))
+riesgo_metastasis = 100.0 / (1.0 + np.exp(8.5 * (g_robin_var - 0.65)))
+riesgo_fibrosis = 100.0 / (1.0 + np.exp(-3.2 * (g_robin_var - 2.85)))
+
+dias_inmune = np.linspace(0.0, 60.0, 181)
+inflamacion_sin_terapia = 15.0 + 80.0 / (1.0 + np.exp(-0.35 * (dias_inmune - 14.0)))
+inflamacion_rescate_L12 = np.where(
+    dias_inmune <= 25.0,
+    inflamacion_sin_terapia,
+    15.0 + (float(np.interp(25.0, dias_inmune, inflamacion_sin_terapia)) - 15.0) * np.exp(-OMEGA_GARGANTA * 0.22 * (dias_inmune - 25.0))
+)
+nivel_recuperado_60d = float(inflamacion_rescate_L12.item(-1))
+
+print("=" * 78)
+print("   ISOMORFISMOS BIOFÍSICOS EN PATOLOGÍA HUMANA Y RESCATE (U4 - I-2.6)")
+print("=" * 78)
+print(f"1. MEDIOS EXCITABLES (EPILEPSIA Y FIBRILACIÓN CARDÍACA):")
+print(f"--> ALERTA CIERRE BRECHA ESPECTRAL (λ₂) : t = {t_alerta_crisis:.1f} ms (Invariante Ω = {OMEGA_GARGANTA:.4f})")
+print(f"    Inicio Rotor Caótico / Crisis       : t = {t_inicio_rotor:.1f} ms (Margen intervención: +{margen_desfibrilacion:.1f} ms)")
+print("-" * 78)
+print(f"2. AGREGACIÓN PROTEICA (ALZHEIMER / PARKINSON / DIABETES T2):")
+print(f"--> UMBRAL NUCLEACIÓN FIBRILAR LLPS     : Hacinamiento = {umbral_llps_fibrilar:.3f} (Freno β -> {BETA_POZO:.2f})")
+print("-" * 78)
+print(f"3. POROMECÁNICA ACTIVA Y RESCATE INMUNE / NEUROPSIQUIÁTRICO (ONSAGER L12):")
+print(f"   Corredor Homeostasis Tisular Óptimo  : γ_Robin = {GAMMA_ROBIN:.4f} (Evita metástasis y fibrosis)")
+print(f"--> RESCATE ATRACTOR PATOLÓGICO (60 d)  : Inflamación baja de 93.3% a {nivel_recuperado_60d:.1f}% (Cuenca áurea)")
+print("=" * 78)
+
+fig1 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax1 = fig1.add_subplot(1, 2, 1)
+ax1.plot(tiempo_ms, gap_exc_norm, '-', color='navy', lw=2.5, label='Coherencia Red Neuronal / Cardíaca $\\lambda_2$ [%]')
+ax1.axvline(t_alerta_crisis, color='darkorange', ls='--', lw=1.8, label=f'Alerta Pre-Crisis $U_4$ ($t = {t_alerta_crisis:.1f}$ ms)')
+ax1.axvline(t_inicio_rotor, color='crimson', ls='-.', lw=1.8, label=f'Ruptura en Rotor Caótico ($t = {t_inicio_rotor:.1f}$ ms)')
+ax1.axvspan(t_alerta_crisis, t_inicio_rotor, color='gold', alpha=0.22, label=f'Ventana Estimulación Mínima (+{margen_desfibrilacion:.1f} ms)')
+ax1.set_title('A. Medios Excitables: Alerta Pre-Epilepsia y Pre-Fibrilación ($U_4$)')
+ax1.set_xlabel('Tiempo de Evolución Dinámica [ms]'); ax1.set_ylabel('Estabilidad Espectral de Red $\\lambda_2$ [%]')
+ax1.set_ylim(0, 110); ax1.legend(fontsize=7.2, loc='lower left'); ax1.grid(True, alpha=0.3)
+
+ax2 = fig1.add_subplot(1, 2, 2)
+ax2.plot(hacinamiento_cel, beta_citoplasma * 100.0, '-', color='purple', lw=2.5, label='Fluidez Transporte Caputo $\\beta(c)$ [%]')
+ax2.plot(hacinamiento_cel, agregacion_amiloide, '--', color='crimson', lw=2.3, label='Agregación Fibrilar LLPS (Amiloide / Tau / Sinucleína)')
+ax2.axvline(umbral_llps_fibrilar, color='black', ls=':', lw=1.8, label=f'Umbral Nucleación Crítica ({umbral_llps_fibrilar:.3f})')
+ax2.set_title('B. Neurodegeneración y Diabetes T2: Subdifusión y Agregación')
+ax2.set_xlabel('Hacinamiento Macromolecular / Estrés Proteotóxico [u.a.]'); ax2.set_ylabel('Magnitud Normalizada [%]')
+ax2.set_ylim(0, 110); ax2.legend(fontsize=7.2, loc='center left'); ax2.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig1_patologia_excitables_amiloide_u4.png', dpi=300)
+plt.close(fig1)
+
+fig2 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax2a = fig2.add_subplot(1, 2, 1)
+ax2a.plot(g_robin_var, homeostasis_tisular, '-', color='forestgreen', lw=2.6, label='Homeostasis Tisular Sana (Pico en $\\gamma_{Robin} = 1.50$)')
+ax2a.plot(g_robin_var, riesgo_metastasis, '--', color='crimson', lw=2.1, label='Fluidez Invasiva / Metástasis ($\\gamma_{Robin} \\to 0$)')
+ax2a.plot(g_robin_var, riesgo_fibrosis, '-.', color='navy', lw=2.1, label='Percolación Rígida / Fibrosis ($\\gamma_{Robin} \\gg 1.50$)')
+ax2a.axvline(GAMMA_ROBIN, color='black', ls=':', lw=1.6, label='Invariante Salud Tisular ($\\gamma_{Robin} = 1.5000$)')
+ax2a.set_title('A. Dualidad Cáncer (Unjamming) vs. Fibrosis (Percolación)')
+ax2a.set_xlabel('Rigidez de Frontera Extracelular $\\gamma_{Robin}$'); ax2a.set_ylabel('Índice Fisiológico / Patológico [%]')
+ax2a.set_ylim(0, 112); ax2a.legend(fontsize=7.1, loc='upper right'); ax2a.grid(True, alpha=0.3)
+
+ax2b = fig2.add_subplot(1, 2, 2)
+ax2b.plot(dias_inmune, inflamacion_sin_terapia, '--', color='gray', lw=2.1, label='Atrapamiento Histéresis Patológica (Sin rescate)')
+ax2b.plot(dias_inmune, inflamacion_rescate_L12, '-', color='teal', lw=2.5, label='Protocolo Rescate Ortogonal Onsager ($L_{12}$ en Día 25)')
+ax2b.axhline(VENTANA_AUREA * 100.0, color='forestgreen', ls=':', lw=1.7, label=f'Cuenca Homeostática Áurea ($1/\\phi^2 = 38.2\\%$)')
+ax2b.set_title('B. Escape de Atractores Patológicos (Autoinmunidad / Neuro)')
+ax2b.set_xlabel('Tiempo de Evolución Clínica [Días]'); ax2b.set_ylabel('Actividad Inflamatoria / Desregulación [%]')
+ax2b.set_ylim(0, 108); ax2b.legend(fontsize=7.2, loc='lower right'); ax2b.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig2_patologia_cancer_fibrosis_inmune.png', dpi=300)
+plt.close(fig2)
